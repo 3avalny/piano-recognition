@@ -24,6 +24,10 @@ Intended notes are annotations. To measure event precision and recall, align the
 - `npm ci && npx playwright install`, then `npm run test:browser` while the server is running. The suite exercises desktop Chromium, Firefox and WebKit, and mobile viewport, user agent and touch emulation for Pixel 7, iPhone 13 and iPad Pro 11. Linux systems may also need `npx playwright install-deps`. Set `PIANO_TEST_WAV` to a local mono 16-bit PCM WAV from an A4 recording to exercise recognition and export. Chromium replays the file through its test microphone. The other engines receive a Web Audio stream replaying the WAV. Physical microphone permission, audio routing and performance on iOS and Android need device tests.
 - To reproduce the offline acoustic comparison, obtain the [Salamander piano recordings used by Tone.js](https://tonejs.github.io/audio/salamander/A4.mp3). Use the original labeled files corresponding to `samples` in `test-acoustic.mjs` (e.g. `Fs7.mp3`), with no pitch shifting. Decode each with `ffmpeg -i A4.mp3 -ac 1 -ar 44100 -f f32le A4.f32`, then run `node test-acoustic.mjs <PCM folder>`. The evaluation records correct MIDI, other MIDI and missed frames separately.
 
+### Browser results for v0.2
+
+With the labeled acoustic A4 replayed through a test input, desktop Chromium, Chromium with Pixel 7 emulation and desktop Firefox recognized the note and exported JSON, CSV and Opus audio. Playwright's Linux WebKit also recognized A4 and exported JSON and CSV in desktop, iPhone 13 and iPad Pro 11 configurations. That WebKit build had no MediaRecorder. Physical Android, iPhone and iPad checks remain pending.
+
 ### Acoustic comparison
 
 23 labeled single-note recordings of the sampled piano, 345 overlapping frames from the same fixed time region, default −55 dBFS gate. These are frame counts for one instrument and corpus. They do not establish live accuracy, precision/recall of note events or mobile compatibility.

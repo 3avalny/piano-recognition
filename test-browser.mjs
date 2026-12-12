@@ -42,11 +42,14 @@ async function layout(page) {
 
 async function permissionRace(page) {
   await page.evaluate(() => {
-    navigator.mediaDevices.getUserMedia = () => new Promise((resolve, reject) => {
-      window.rejectMicrophone = () => reject(new DOMException('denied', 'NotAllowedError'));
-      window.resolveMicrophone = () => resolve({
-        getTracks: () => [{ stop: () => { window.lateTrackStopped = true; } }],
-      });
+    Object.defineProperty(Object.getPrototypeOf(navigator.mediaDevices), 'getUserMedia', {
+      configurable: true,
+      value: () => new Promise((resolve, reject) => {
+        window.rejectMicrophone = () => reject(new DOMException('denied', 'NotAllowedError'));
+        window.resolveMicrophone = () => resolve({
+          getTracks: () => [{ stop: () => { window.lateTrackStopped = true; } }],
+        });
+      }),
     });
   });
   await page.locator('#start').click();
@@ -64,8 +67,10 @@ async function record(page, name) {
   await page.selectOption('#protocol', 'free');
   await page.locator('#keyboard [data-midi="69"]').click();
   await page.locator('#record').check();
+  const canRecord = await page.evaluate(() => typeof MediaRecorder !== 'undefined');
   await page.locator('#start').click();
-  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('recording locally'));
+  const expectedStatus = canRecord ? 'recording locally' : 'recording unavailable';
+  await page.waitForFunction(text => document.querySelector('#status').textContent.includes(text), expectedStatus);
   await page.waitForFunction(() => ['#yinNote', '#mpmNote'].every(id => document.querySelector(id).textContent === 'A4'));
   await page.waitForFunction(() => Number.parseInt(document.querySelector('#count').textContent) >= 2);
   await page.waitForFunction(() => Number.parseInt(document.querySelector('#perf').textContent.split(' ')[1]) >= 18);
@@ -78,6 +83,13 @@ async function record(page, name) {
   assert.match(csv, /"off","69","A4"/);
   assert.ok(session.frames.every(frame => frame.runId === session.runs[0].id));
   const { recording } = session.runs[0];
+  if (!canRecord) {
+    assert.equal(recording.status, 'failed');
+    assert.match(recording.error, /unavailable/);
+    assert.equal(await page.locator('#audio').isEnabled(), false);
+    console.log('  Recognition, JSON and CSV passed. MediaRecorder unavailable in this engine build.');
+    return;
+  }
   // If finalization is still pending, read the export again once audio is ready.
   const audio = await readDownload(page, '#audio', async (path, filename) => ({
     filename, size: (await stat(path)).size, path,
@@ -133,7 +145,7 @@ async function injectRecordedSample(page) {
   const rate = format.readUInt32LE(4);
   const samples = Array.from({ length: pcm.length / 2 }, (_, i) => pcm.readInt16LE(i * 2) / 32768);
   await page.evaluate(({ rate, samples }) => {
-    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+    Object.defineProperty(Object.getPrototypeOf(navigator.mediaDevices), 'getUserMedia', {
       configurable: true,
       value: async () => {
         const Audio = window.AudioContext || window.webkitAudioContext;
