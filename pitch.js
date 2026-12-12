@@ -1,36 +1,112 @@
-// Piano Recognition Lab v0.1 — monophonic pitch detector, no dependencies.
-export function detect(raw,rate,gate=-55){
-  let sum=0;for(const v of raw)sum+=v*v;const rms=Math.sqrt(sum/raw.length),db=20*Math.log10(rms+1e-12);
-  if(db<gate)return {db,yin:null,mpm:null};
-  const dec=Math.max(1,Math.floor(rate/22000)),sr=rate/dec,n=Math.floor(raw.length/dec);
-  const x=new Float32Array(n);let mean=0;
-  for(let i=0;i<n;i++){let v=0;for(let k=0;k<dec;k++)v+=raw[i*dec+k];x[i]=v/dec;mean+=x[i]}
-  mean/=n;for(let i=0;i<n;i++)x[i]-=mean;
-  const lo=Math.max(2,Math.floor(sr/4500)),hi=Math.min(Math.ceil(sr/24),Math.floor(n/2)),w=n-hi;
-  if(hi<=lo+2)return {db,yin:null,mpm:null};
-  const d=new Float64Array(hi+2),ns=new Float64Array(hi+2),cm=new Float64Array(hi+2);cm[0]=1;ns[0]=1;
-  let cumulative=0;
-  for(let lag=1;lag<=hi;lag++){
-    let dd=0,cross=0,power=0;
-    for(let i=0;i<n-lag;i++){const a=x[i],b=x[i+lag],z=a-b;if(i<w)dd+=z*z;cross+=a*b;power+=a*a+b*b}
-    d[lag]=dd;cumulative+=dd;cm[lag]=cumulative?dd*lag/cumulative:1;ns[lag]=power?2*cross/power:0;
+// Monophonic estimators using the YIN difference function and McLeod's NSDF.
+const MIN_MIDI = 21;
+const MAX_MIDI = 108;
+const YIN_THRESHOLD = 0.18;
+const YIN_FALLBACK_THRESHOLD = 0.25;
+const MPM_RELATIVE_THRESHOLD = 0.88;
+const MPM_MIN_CLARITY = 0.65;
+
+function interpolate(values, lag) {
+  const left = values[lag - 1];
+  const center = values[lag];
+  const right = values[lag + 1];
+  const curvature = left - 2 * center + right;
+  if (Math.abs(curvature) < 1e-12) return lag;
+  const offset = 0.5 * (left - right) / curvature;
+  return lag + Math.max(-0.5, Math.min(0.5, offset));
+}
+
+function yinMinimum(curve) {
+  let fallback = 0;
+  for (let lag = 2; lag < curve.length - 1; lag++) {
+    if (curve[lag] > curve[lag - 1] || curve[lag] >= curve[lag + 1]) continue;
+    if (curve[lag] < YIN_THRESHOLD) return lag;
+    if (!fallback || curve[lag] < curve[fallback]) fallback = lag;
   }
-  function interp(a,i){if(i<=0||i>=hi)return i;const l=a[i-1],c=a[i],r=a[i+1],den=l-2*c+r;return i+(Math.abs(den)>1e-12?Math.max(-.5,Math.min(.5,.5*(l-r)/den)):0)}
-  function result(a,i,score,algorithm){
-    if(!i)return null;
-    let tau=interp(a,i)*dec;
-    const first=Math.max(2,Math.floor(tau-dec-1)),last=Math.min(raw.length/4,Math.ceil(tau+dec+1));
-    let best=-Infinity,idx=0;const values=[];
-    const start=Math.max(0,raw.length-4096),end=raw.length-Math.ceil(last)-1;
-    for(let k=first;k<=last;k++){let p=0,c=0;for(let j=start;j<end;j++){let u=raw[j],v=raw[j+k];p+=u*u+v*v;c+=2*u*v}const s=p?c/p:0;values[k]=s;if(s>best){best=s;idx=k}}
-    if(idx>first&&idx<last){const l=values[idx-1],c=values[idx],r=values[idx+1],den=l-2*c+r;tau=idx+(Math.abs(den)>1e-12?Math.max(-.5,Math.min(.5,.5*(l-r)/den)):0)}
-    const hz=rate/tau,m=69+12*Math.log2(hz/440),midi=Math.round(m);
-    return midi>=21&&midi<=108?{hz,midi,cents:100*(m-midi),score,algorithm}:null;
+  return curve[fallback] < YIN_FALLBACK_THRESHOLD ? fallback : 0;
+}
+
+function mpmMaximum(curve) {
+  const peaks = [];
+  let pastInitialLobe = false;
+  let peak = 0;
+  for (let lag = 1; lag < curve.length; lag++) {
+    if (curve[lag] <= 0) {
+      if (peak) peaks.push(peak);
+      peak = 0;
+      pastInitialLobe = true;
+    } else if (pastInitialLobe && curve[lag] > curve[peak || lag - 1]) {
+      peak = lag;
+    }
   }
-  let yi=0;for(let i=lo;i<hi;i++){if(cm[i]<.18&&cm[i]<=cm[i-1]&&cm[i]<cm[i+1]){yi=i;break}}
-  if(!yi){let b=lo;for(let i=lo+1;i<hi;i++)if(cm[i]<cm[b])b=i;if(cm[b]<.25)yi=b}
-  let peaks=[],positive=false,seenNegative=false;
-  for(let i=1;i<hi;i++){if(ns[i]<=0){seenNegative=true;positive=false}else if(seenNegative){if(!positive)positive=true;if(i>=lo&&ns[i]>=ns[i-1]&&ns[i]>ns[i+1])peaks.push(i)}}
-  let max=0;for(const i of peaks)max=Math.max(max,ns[i]);const mi=peaks.find(i=>ns[i]>=Math.max(.65,max*.88))||0;
-  return {db,yin:result(cm,yi,yi?1-cm[yi]:0,"YIN"),mpm:result(ns,mi,mi?ns[mi]:0,"MPM")};
+  // The last positive lobe may extend past the search limit. Use it only
+  // when we have samples on both sides of its maximum.
+  if (peak && peak < curve.length - 1) peaks.push(peak);
+  const highest = peaks.reduce((max, lag) => Math.max(max, curve[lag]), 0);
+  return peaks.find(lag => curve[lag] >= Math.max(MPM_MIN_CLARITY, highest * MPM_RELATIVE_THRESHOLD)) || 0;
+}
+
+function estimate(curve, lag, rate, score, algorithm) {
+  if (!lag) return null;
+  const hz = rate / interpolate(curve, lag);
+  const pitch = 69 + 12 * Math.log2(hz / 440);
+  const midi = Math.round(pitch);
+  if (midi < MIN_MIDI || midi > MAX_MIDI) return null;
+  return { hz, midi, cents: 100 * (pitch - midi), score, algorithm };
+}
+
+export function detect(raw, rate, gate = -55) {
+  let sum = 0;
+  for (const sample of raw) sum += sample;
+  const mean = sum / raw.length;
+  let power = 0;
+  for (const sample of raw) power += (sample - mean) ** 2;
+  const rms = raw.length ? Math.sqrt(power / raw.length) : 0;
+  const db = 20 * Math.log10(rms + 1e-12);
+  const empty = { db, yin: null, mpm: null };
+  const lastLag = Math.min(Math.ceil(rate / 24) + 1, Math.floor(raw.length / 2));
+  if (db < gate || !Number.isFinite(db) || !Number.isFinite(rate) || lastLag < 4) return empty;
+
+  const centered = Float64Array.from(raw, sample => sample - mean);
+  const cmnd = new Float64Array(lastLag + 1);
+  const differences = new Float64Array(lastLag + 1);
+  const nsdf = new Float64Array(lastLag + 1);
+  cmnd[0] = 1;
+  nsdf[0] = 1;
+  const window = raw.length - lastLag;
+  let cumulative = 0;
+  // Search native-rate lags. Sampling every few pairs reduces work without
+  // quantizing the period to a lower-rate grid or filtering away high notes.
+  const stride = Math.max(1, Math.floor(rate / 22000));
+  for (let lag = 1; lag <= lastLag; lag++) {
+    let difference = 0;
+    let cross = 0;
+    let energy = 0;
+    const overlap = raw.length - lag;
+    for (let i = 0; i < window; i += stride) {
+      const a = centered[i];
+      const b = centered[i + lag];
+      difference += (a - b) ** 2;
+      cross += a * b;
+      energy += a * a + b * b;
+    }
+    for (let i = Math.ceil(window / stride) * stride; i < overlap; i += stride) {
+      const a = centered[i];
+      const b = centered[i + lag];
+      cross += a * b;
+      energy += a * a + b * b;
+    }
+    differences[lag] = difference;
+    cumulative += difference;
+    cmnd[lag] = cumulative ? difference * lag / cumulative : 1;
+    nsdf[lag] = energy ? 2 * cross / energy : 0;
+  }
+
+  const yinLag = yinMinimum(cmnd);
+  const mpmLag = mpmMaximum(nsdf);
+  return {
+    db,
+    yin: estimate(differences, yinLag, rate, 1 - cmnd[yinLag], 'YIN'),
+    mpm: estimate(nsdf, mpmLag, rate, nsdf[mpmLag], 'MPM'),
+  };
 }

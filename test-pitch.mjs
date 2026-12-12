@@ -1,18 +1,59 @@
-import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
-const src=await readFile(new URL('./pitch.js',import.meta.url),'utf8');
-const {detect}=await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64'));
-let total=0,yin=0,mpm=0,failures=[];
-for(const rate of [44100,48000])for(const harmonics of [false,true]){
-  for(let m=21;m<=108;m++){
-    const hz=440*2**((m-69)/12),raw=new Float32Array(8192);
-    for(let i=0;i<raw.length;i++){const t=i/rate;raw[i]=.25*Math.sin(2*Math.PI*hz*t)+(harmonics?.09*Math.sin(4*Math.PI*hz*t)+.035*Math.sin(6*Math.PI*hz*t):0)}
-    const d=detect(raw,rate);total++;yin+=Number(d.yin?.midi===m);mpm+=Number(d.mpm?.midi===m);
-    if(d.yin?.midi!==m||d.mpm?.midi!==m)failures.push({rate,harmonics,m,yin:d.yin?.midi,mpm:d.mpm?.midi});
-  }
+import { test } from 'node:test';
+import { detect } from './pitch.js';
+
+function tone(midi, rate, { harmonics = false, cents = 0, dc = 0, gain = 0.25, phase = 0 } = {}) {
+  const step = 2 * Math.PI * 440 * 2 ** ((midi + cents / 100 - 69) / 12) / rate;
+  const size = 2 ** Math.ceil(Math.log2(rate * 0.17));
+  return Float32Array.from({ length: size }, (_, i) => {
+    const angle = i * step + phase;
+    const partials = harmonics ? .09 * Math.sin(2 * angle) + .035 * Math.sin(3 * angle) : 0;
+    return dc + gain * Math.sin(angle) + partials;
+  });
 }
-const silent=detect(new Float32Array(8192),48000);
-assert.equal(silent.yin,null);assert.equal(silent.mpm,null);
-console.log(JSON.stringify({total,yin,mpm,failures,silence:'pass'},null,2));
-// Regression thresholds for this synthetic smoke test, not real-world acceptance criteria.
-assert.ok(yin>=350 && mpm>=350);
+
+test('all 88 notes at 44.1 and 48 kHz with and without harmonics (352 synthetic signals)', () => {
+  for (const rate of [44100, 48000]) {
+    for (const harmonics of [false, true]) {
+      for (let midi = 21; midi <= 108; midi++) {
+        const result = detect(tone(midi, rate, { harmonics }), rate);
+        const label = `MIDI ${midi} at ${rate} Hz, harmonics=${harmonics}`;
+        for (const engine of ['yin', 'mpm']) {
+          assert.equal(result[engine]?.midi, midi, `${engine}: ${label}`);
+          assert.ok(Math.abs(result[engine].cents) < 12, `${engine} cents: ${label}`);
+          assert.ok(result[engine].score >= 0 && result[engine].score <= 1);
+        }
+      }
+    }
+  }
+});
+
+test('low and high register at other sample rates, with tuning offset and DC', () => {
+  for (const rate of [32000, 96000]) {
+    for (const midi of [21, 22, 45, 69, 96, 107, 108]) {
+      for (const cents of [-20, 20]) {
+        const { yin, mpm } = detect(tone(midi, rate, { cents, dc: 0.15, phase: 1.3 }), rate);
+        for (const result of [yin, mpm]) {
+          assert.equal(result?.midi, midi, `${rate} Hz, MIDI ${midi}, ${cents} cents`);
+          assert.ok(Math.abs(result.cents - cents) < 10);
+        }
+      }
+    }
+  }
+});
+
+test('silence, constant offset, quiet inputs, short buffers and out-of-range tones', () => {
+  for (const signal of [
+    new Float32Array(8192),
+    new Float32Array(8192).fill(0.3),
+    tone(69, 48000, { gain: 0.0001 }),
+    new Float32Array([1, 0, 1]),
+    tone(20, 48000),
+    tone(109, 48000),
+  ]) {
+    const result = detect(signal, 48000);
+    assert.equal(result.yin, null);
+    assert.equal(result.mpm, null);
+    assert.ok(Number.isFinite(result.db));
+  }
+});

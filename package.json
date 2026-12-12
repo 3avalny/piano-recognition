@@ -1,0 +1,13 @@
+{
+  "name": "piano-recognition-lab",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test-pitch.mjs && node test-keyboard.mjs",
+    "test:browser": "node test-browser.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
+  }
+}
