@@ -2,7 +2,7 @@
 export function detect(raw,rate,gate=-55){
   let sum=0;for(const v of raw)sum+=v*v;const rms=Math.sqrt(sum/raw.length),db=20*Math.log10(rms+1e-12);
   if(db<gate)return {db,yin:null,mpm:null};
-  const dec=Math.max(1,Math.floor(rate/11000)),sr=rate/dec,n=Math.floor(raw.length/dec);
+  const dec=Math.max(1,Math.floor(rate/22000)),sr=rate/dec,n=Math.floor(raw.length/dec);
   const x=new Float32Array(n);let mean=0;
   for(let i=0;i<n;i++){let v=0;for(let k=0;k<dec;k++)v+=raw[i*dec+k];x[i]=v/dec;mean+=x[i]}
   mean/=n;for(let i=0;i<n;i++)x[i]-=mean;
