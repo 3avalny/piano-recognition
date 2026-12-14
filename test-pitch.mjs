@@ -57,3 +57,22 @@ test('silence, constant offset, quiet inputs, short buffers and out-of-range ton
     assert.ok(Number.isFinite(result.db));
   }
 });
+
+test('default gate retains a quiet pitched signal and still allows a stricter gate', () => {
+  const signal = tone(69, 48000, { gain: 0.001 });
+  const lowerGate = detect(signal, 48000);
+  assert.equal(lowerGate.yin?.midi, 69);
+  assert.equal(lowerGate.mpm?.midi, 69);
+  const higherGate = detect(signal, 48000, -55);
+  assert.equal(higherGate.yin, null);
+  assert.equal(higherGate.mpm, null);
+});
+
+test('midrange estimators follow the latest pitch in a window with two successive notes', () => {
+  const rate = 48000;
+  const signal = tone(60, rate);
+  signal.set(tone(62, rate).subarray(0, signal.length / 2), signal.length / 2);
+  const { yin, mpm } = detect(signal, rate);
+  assert.equal(yin?.midi, 62);
+  assert.equal(mpm?.midi, 62);
+});

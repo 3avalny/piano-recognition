@@ -1,6 +1,10 @@
 // Monophonic estimators using the YIN difference function and McLeod's NSDF.
+export const DEFAULT_GATE_DB = -65;
+
 const MIN_MIDI = 21;
 const MAX_MIDI = 108;
+const FAST_MIN_MIDI = 60;
+const RUMBLE_CUTOFF_HZ = 30;
 const YIN_THRESHOLD = 0.18;
 const YIN_FALLBACK_THRESHOLD = 0.25;
 const MPM_RELATIVE_THRESHOLD = 0.88;
@@ -55,29 +59,60 @@ function estimate(curve, lag, rate, score, algorithm) {
   return { hz, midi, cents: 100 * (pitch - midi), score, algorithm };
 }
 
-export function detect(raw, rate, gate = -55) {
-  let sum = 0;
-  for (const sample of raw) sum += sample;
-  const mean = sum / raw.length;
-  let power = 0;
-  for (const sample of raw) power += (sample - mean) ** 2;
-  const rms = raw.length ? Math.sqrt(power / raw.length) : 0;
-  const db = 20 * Math.log10(rms + 1e-12);
-  const empty = { db, yin: null, mpm: null };
-  const lastLag = Math.min(Math.ceil(rate / 24) + 1, Math.floor(raw.length / 2));
-  if (db < gate || !Number.isFinite(db) || !Number.isFinite(rate) || lastLag < 4) return empty;
+// Second-order Butterworth high-pass. Reduce microphone rumble while keeping
+// the cutoff near the bottom of the piano range. A steady input starts at zero.
+function removeRumble(raw, rate) {
+  const omega = 2 * Math.PI * RUMBLE_CUTOFF_HZ / rate;
+  const cosine = Math.cos(omega);
+  const divisor = 1 + Math.sin(omega) / Math.SQRT2;
+  const b = (1 + cosine) / (2 * divisor);
+  const a1 = -2 * cosine / divisor;
+  const a2 = 2 / divisor - 1;
+  const filtered = new Float64Array(raw.length);
+  let x1 = raw[0];
+  let x2 = x1;
+  let y1 = 0;
+  let y2 = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const sample = raw[i];
+    const output = b * (sample - 2 * x1 + x2) - a1 * y1 - a2 * y2;
+    filtered[i] = output;
+    x2 = x1;
+    x1 = sample;
+    y2 = y1;
+    y1 = output;
+  }
+  return filtered;
+}
 
-  const centered = Float64Array.from(raw, sample => sample - mean);
+function detectWindow(raw, rate, gate) {
+  const empty = { db: -240, yin: null, mpm: null };
+  const lastLag = Math.min(Math.ceil(rate / 24) + 1, Math.floor(raw.length / 2));
+  if (!Number.isFinite(rate) || lastLag < 4) return empty;
+  const centered = removeRumble(raw, rate);
+  let sum = 0;
+  for (const sample of centered) sum += sample;
+  const mean = sum / centered.length;
+  let power = 0;
+  for (let i = 0; i < centered.length; i++) {
+    centered[i] -= mean;
+    power += centered[i] ** 2;
+  }
+  const db = 20 * Math.log10(Math.sqrt(power / centered.length) + 1e-12);
+  if (!Number.isFinite(db)) return empty;
+  if (db < gate) return { ...empty, db };
+
   const cmnd = new Float64Array(lastLag + 1);
   const differences = new Float64Array(lastLag + 1);
   const nsdf = new Float64Array(lastLag + 1);
   cmnd[0] = 1;
   nsdf[0] = 1;
   const window = raw.length - lastLag;
-  let cumulative = 0;
   // Search native-rate lags. Sampling every few pairs reduces work without
   // quantizing the period to a lower-rate grid or filtering away high notes.
   const stride = Math.max(1, Math.floor(rate / 22000));
+  const tailStart = Math.ceil(window / stride) * stride;
+  let cumulative = 0;
   for (let lag = 1; lag <= lastLag; lag++) {
     let difference = 0;
     let cross = 0;
@@ -90,7 +125,7 @@ export function detect(raw, rate, gate = -55) {
       cross += a * b;
       energy += a * a + b * b;
     }
-    for (let i = Math.ceil(window / stride) * stride; i < overlap; i += stride) {
+    for (let i = tailStart; i < overlap; i += stride) {
       const a = centered[i];
       const b = centered[i + lag];
       cross += a * b;
@@ -108,5 +143,24 @@ export function detect(raw, rate, gate = -55) {
     db,
     yin: estimate(differences, yinLag, rate, 1 - cmnd[yinLag], 'YIN'),
     mpm: estimate(nsdf, mpmLag, rate, nsdf[mpmLag], 'MPM'),
+  };
+}
+
+// Two consecutive short windows can separate fast successive notes. Bass
+// still gets the longer window it needs. Choose the window per estimator.
+export function detect(raw, rate, gate = DEFAULT_GATE_DB) {
+  const fastSize = 2 ** Math.ceil(Math.log2(rate * 0.085));
+  if (!Number.isFinite(fastSize) || raw.length <= fastSize) return detectWindow(raw, rate, gate);
+  const recent = raw.subarray ? raw.subarray(raw.length - fastSize) : raw.slice(-fastSize);
+  const fast = detectWindow(recent, rate, gate);
+  const yin = fast.yin?.midi >= FAST_MIN_MIDI ? fast.yin : null;
+  const mpm = fast.mpm?.midi >= FAST_MIN_MIDI ? fast.mpm : null;
+  if (yin && mpm) return fast;
+
+  const full = detectWindow(raw, rate, gate);
+  return {
+    db: Math.max(fast.db, full.db),
+    yin: yin ?? full.yin,
+    mpm: mpm ?? full.mpm,
   };
 }

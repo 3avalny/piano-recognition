@@ -1,4 +1,4 @@
-import { detect } from './pitch.js';
+import { DEFAULT_GATE_DB, detect } from './pitch.js?v=0.2.1';
 import {
   FIRST_KEY,
   LAST_KEY,
@@ -9,6 +9,9 @@ import {
 } from './keyboard.js';
 
 const $ = (id) => document.getElementById(id);
+const TARGET_HOP_MS = 50;
+$('gate').value = DEFAULT_GATE_DB;
+$('gateValue').textContent = DEFAULT_GATE_DB + ' dBFS';
 
 const span = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const protocols = {
@@ -249,7 +252,8 @@ function loop(current) {
     hop = lastFrame ? tick - lastFrame : 0;
   if (hop > 160) missed++;
   lastFrame = tick;
-  const d = detect(raw, context.sampleRate, Number($('gate').value));
+  const gate = Number($('gate').value);
+  const d = detect(raw, context.sampleRate, gate);
   const ms = performance.now() - tick;
   processingSum += ms;
   processingMax = Math.max(processingMax, ms);
@@ -270,20 +274,17 @@ function loop(current) {
     frameGapMs: hop,
     attackCandidate: !!attack,
     ...annotation(),
-    gate: Number($('gate').value),
+    gate,
   };
   frames.push(frame);
   show('yin', d.yin);
   show('mpm', d.mpm);
   paint(d.yin, d.mpm);
-  $('agreement').textContent =
-    d.yin && d.mpm
-      ? d.yin.midi === d.mpm.midi
-        ? 'Engines agree'
-        : 'Engines disagree'
-      : d.yin || d.mpm
-        ? 'One engine only'
-        : 'No reliable note';
+  let agreement = 'No reliable note';
+  if (d.db < gate) agreement = 'Input below noise gate';
+  else if (d.yin && d.mpm) agreement = d.yin.midi === d.mpm.midi ? 'Engines agree' : 'Engines disagree';
+  else if (d.yin || d.mpm) agreement = 'One engine only';
+  $('agreement').textContent = agreement;
   track('yin', frame);
   track('mpm', frame);
   $('db').textContent = d.db.toFixed(1) + ' dBFS';
@@ -302,7 +303,7 @@ function loop(current) {
     stop('Session frame limit reached. Export results.', true);
     return;
   }
-  current.timer = setTimeout(() => loop(current), Math.max(10, 70 - (performance.now() - tick)));
+  current.timer = setTimeout(() => loop(current), Math.max(10, TARGET_HOP_MS - (performance.now() - tick)));
 }
 function updateControls() {
   $('start').disabled = !!capture || !!recordingPending || frames.length >= 30000;
@@ -439,6 +440,7 @@ async function start() {
       id: ++runId,
       sampleRate: context.sampleRate,
       frameSize: analyser.fftSize,
+      targetHopMs: TARGET_HOP_MS,
       settings: track.getSettings?.() || {},
       userAgent: navigator.userAgent,
       platform: navigator.platform,
@@ -526,7 +528,7 @@ $('json').onclick = () =>
     new Blob(
       [
         JSON.stringify({
-          version: '0.2',
+          version: '0.2.1',
           exportedAt: new Date().toISOString(),
           instrument: $('instrument').value,
           notes: $('notes').value,

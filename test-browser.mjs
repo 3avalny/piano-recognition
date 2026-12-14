@@ -78,6 +78,8 @@ async function record(page, name) {
   const session = await readDownload(page, '#json', async path => JSON.parse(await readFile(path, 'utf8')));
   const csv = await readDownload(page, '#csv', path => readFile(path, 'utf8'));
   assert.equal(session.runs.length, 1);
+  assert.equal(session.runs[0].targetHopMs, 50);
+  assert.equal(session.frames[0].gate, -65);
   assert.ok(session.frames.length > 1);
   assert.match(csv, /"on","69","A4"/);
   assert.match(csv, /"off","69","A4"/);
