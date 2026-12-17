@@ -39,7 +39,7 @@ function assess({mic,rate,beat},score){
    }
   }
   evidence+=Number(heard);
-  rows.push({bass,hits:0,total:index===15?1:4});
+  rows.push({bass,hits:0,total:bar.held?1:4});
  }
  if(evidence<5)return insufficient('В нижнем регистре слишком мало различимых звуков.');
  // Positive changes in short-term energy. Keep one onset per 100 ms.

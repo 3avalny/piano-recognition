@@ -3,7 +3,20 @@ const innerWidth=950,document={querySelectorAll:()=>['go','stop','demo','next','
 let window={},onresize;
 eval(fs.readFileSync('app.js','utf8')+fs.readFileSync('assessment.js','utf8')+`
 (async()=>{
+for(let j=0;j<200;j++){
+ generate();
+ assert.deepEqual(bars[0].melody,bars[8].melody);
+ assert.deepEqual(bars[1].melody,bars[9].melody);
+ assert.equal(bars[7].key,'V');
+ assert.deepEqual(bars.slice(-4).map(b=>b.key),['ii6','K','V7','I']);
+ for(const b of bars){
+  let t=0;for(const n of b.melody){assert.equal(t,n.at);t+=n.len}
+  assert.equal(t,2);
+ }
+ assert(!ui.paper.innerHTML.includes('NaN'));
+}
 const rate=24000,beat=.8,voice=vocal(rate,beat);
+assert.equal(pianoGuide(rate,beat).length,voice.length);
 function simulate(shift,wrong){
  const mic=new Float32Array(voice.length);
  function add(time,note){
@@ -15,7 +28,7 @@ function simulate(shift,wrong){
  }
  bars.forEach((bar,i)=>{
   add(i*2*beat,midi(bar.bass)+(wrong?2:0));
-  if(i<15)bar.rh.forEach((d,k)=>add((i*2+k/2)*beat,midi(d)));
+  if(!bar.held)bar.rh.forEach((d,k)=>add((i*2+k/2)*beat,midi(d)));
   else bar.c.forEach(d=>add(i*2*beat,midi(d)));
  });
  return {mic,voice,rate,beat};

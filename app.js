@@ -3,26 +3,48 @@ const $=id=>document.getElementById(id);
 const ui=Object.fromEntries([...document.querySelectorAll('[id]')].map(e=>[e.id,e]));
 const tones=[0,2,4,5,7,9,11];
 const midi=d=>60+12*Math.floor(d/7)+tones[(d+70)%7];
-// Diatonic steps from middle C: bass, broken chord, vocal choices
+// Diatonic steps relative to C4. Upper voices are ordered low to high.
 const chords={
- C:[-7,[0,2,4],[7,9,11]],F:[-4,[0,3,5],[5,7,10]],G:[-3,[1,4,6],[6,8,11]],
- a:[-5,[0,2,5],[5,7,9]],d:[-6,[1,3,5],[5,8,10]],E:[-5,[0,2,4],[7,9,11]],
- V:[-3,[1,3,6],[6,8,10]],K:[-3,[0,2,4],[7,9,11]]};
+ I:[-7,[0,2,4]], I6:[-5,[0,2,4]], IV:[-4,[0,3,5]],
+ V6:[-8,[-1,1,4]], V:[-3,[-1,1,4]], vi:[-2,[0,2,5]],
+ ii6:[-4,[1,3,5]], K:[-3,[0,2,4]], V7:[-3,[-1,1,3]]
+};
 const pick=a=>a[Math.floor(Math.random()*a.length)];
 let bars=[],width;
+// Each group occupies one beat. A pair of pitches means two eighths.
 function generate(){
- const seq=pick(['CEFG','CaFG','CFdG'])+pick(['CaKV','CEdV'])+pick(['CaFd','CEFd','FaCd'])+'FKVC';
- let last=9;
- bars=[...seq].map((key,i)=>{
- const [bass,c,v]=chords[key], end=i===15;
- let start=pick(v.filter(x=>Math.abs(x-last)<=4));
- if(start==null)start=v[1];
- if(i===14)start=8;
- if(end)start=7;
- const b=pick(v.filter(x=>x!==start&&Math.abs(x-start)<=4));
- const melody=i%4===3?[start]:[start,i===14?6:(b??start)];
- last=melody.at(-1);
- return {bass,c,melody,rh:pick([[0,2,1,2],[0,1,2,1]]).map(j=>c[j])};
+ const [a,b]=pick([
+  [[[9,8],[7,8]],[[8,7],[6]]],
+  [[[7,8],[9]],[[8,9],[8,6]]],
+  [[[9],[10,9]],[[8],[7,6]]],
+  [[[7,9],[8,7]],[[6,7],[8]]],
+  [[[9,10],[9,8]],[[8,9],[8]]],
+  [[[7],[8,9]],[[8,7],[6]]]
+ ]);
+ const move=(groups,n)=>groups.map(g=>g.map(d=>d+n));
+ // A two-bar chain, transposed up one scale step over IV and V6.
+ const chain=pick([[[5,6],[7]],[[5],[7,5]],[[5,7],[6,5]],[[7,6],[5,7]]]);
+ const lift=pick([[[7,8],[9,10]],[[7],[9,10]],[[9,8],[7,9]]]);
+ const close=pick([[[8,7],[6]],[[8],[6]],[[8,9],[8,6]]]);
+ const pattern=pick([[0,2,1,2],[0,1,2,1]]);
+ const variant=pick([0,1]);
+ const plan=[
+  ['I',a],['V6',b],
+  ['I',lift],['I6',[[11],[9]]],
+  ['IV',chain],['V6',move(chain,1)],
+  ['K',[[7],[9]]],['V',[[8]]],
+  ['I',a],['V6',b],
+  [variant?'vi':'I6',lift],['IV',[[10],[9,10]]],
+  ['ii6',pick([[[12,11],[10,8]],[[12],[11,10]],[[10,11],[12,10]]])],
+  ['K',pick([[[9],[8,9]],[[9,10],[9]]])],['V7',close],['I',[[7]]]
+ ];
+ bars=plan.map(([key,groups],i)=>{
+  const [bass,c]=chords[key],held=i===7||i===15;
+  const melody=groups.flatMap((group,j)=>group.map((d,k)=>({
+    d,at:j+k/group.length,len:2/groups.length/group.length
+  })));
+  const order=[6,13,14].includes(i)?[0,1,2,1]:pattern;
+  return {key,bass,c,melody,held,rh:order.map(n=>c[n])};
  });
  draw();
 }
@@ -50,9 +72,18 @@ function draw(){
  s+='<ellipse cx="'+a+'" cy="'+y+'" rx="5.5" ry="3.7" transform="rotate(-20 '+a+' '+y+')" stroke="currentColor" stroke-width="1.6" fill="'+(half?'white':'currentColor')+'"/>';
  line(a+dir*5,y,a+dir*5,y-dir*len,1.5);
  };
- melody.forEach((d,k)=>note(x+22+k*90,79-d*4.5,34,melody.length===1,d>=6?-1:1));
- note(x+22,191-bass*4.5,209,true,bass>=-6?-1:1);
- if(i===15)c.forEach(d=>note(x+22,169-d*4.5,124,true,1));
+ melody.forEach(({d,at,len},k)=>{
+  const a=x+22+at*90,y=79-d*4.5;
+  if(len!==.5){note(a,y,34,len===2,d>=6?-1:1);return}
+  if(!Number.isInteger(at))return;
+  const other=79-melody[k+1].d*4.5,beam=Math.max(y,other)+29;
+  note(a,y,34,false,-1,beam-y);note(a+45,other,34,false,-1,beam-other);
+  line(a-5,beam,a+40,beam,4);
+ });
+ if(i===7)label(x+164,32,'’',25);
+ if(i===15){line(x+185,34,x+185,70,3);line(x+185,124,x+185,245,3)}
+ note(x+22,200-bass*4.5,209,true,bass>=-6?-1:1);
+ if(bars[i].held)c.forEach(d=>note(x+22,169-d*4.5,124,true,1));
  else for(let k of [0,2]){
  let a=x+22+k*45,ys=rh.slice(k,k+2).map(d=>169-d*4.5),beam=Math.min(...ys)-30;
  ys.forEach((y,m)=>note(a+45*m,y,124,false,1,y-beam));line(a+5,beam,a+50,beam,4);
@@ -66,8 +97,10 @@ function draw(){
 generate();onresize=()=>{if(width!==(innerWidth<680?2:4))draw()};
 function vocal(rate,beat){
  const data=new Float32Array(Math.ceil(32*beat*rate));
- bars.forEach(({melody},i)=>melody.forEach((d,k)=>{
- let start=Math.round((2*i+k)*beat*rate),dur=beat*2/melody.length-.045;
+ bars.forEach(({melody},i)=>melody.forEach(({d,at,len},k)=>{
+ const breath=k===melody.length-1&&[3,7,11,15].includes(i);
+ const arc=[.84,.87,.92,1,.82,.89,.93,.76,.81,.85,.94,1,1.09,.98,.88,.79][i];
+ const start=Math.round((2*i+at)*beat*rate),dur=beat*len-(breath ? .15 : .014);
  let freq=440*2**((midi(d)-69)/12),p=0;
  const amp=Array.from({length:10},(_,h)=>{
  const f=(h+1)*freq;
@@ -76,7 +109,7 @@ function vocal(rate,beat){
  for(let n=0;n<dur*rate;n++){
  let t=n/rate;p+=2*Math.PI*freq/rate*(1+.006*Math.sin(33*t)*Math.min(1,t*4));
  let a=0;for(let h=0;h<10;h++)a+=amp[h]*Math.sin((h+1)*p);
- data[start+n]=.17*a*Math.min(1,t/.045,(dur-t)/.09)*(1-.2*t/dur);
+ data[start+n]=.15*arc*a*Math.min(1,t/.045,(dur-t)/.09)*(1-.2*t/dur);
  }
  }));
  return data;
@@ -87,7 +120,7 @@ function finish(done=false){
  clearInterval(r.timer);r.stream?.getTracks().forEach(t=>t.stop());
  if(r.node){r.node.onaudioprocess=null;r.node.disconnect()}
  r.ctx.close();$('bar'+r.bar)?.setAttribute('opacity',0);
- for(let id of ['go','demo','tempo','next'])ui[id].disabled=false;
+ for(let id of ['go','demo','guide','tempo','next'])ui[id].disabled=false;
  ui.stop.disabled=true;ui.status.textContent=done?'Готово':'Остановлено';
  if(done&&r.mic){
  take=r;ui.result.hidden=false;ui.mix.value='duet';
@@ -133,14 +166,32 @@ function render(){
  ui.player.src=url;ui.player.load();
  if(previous)URL.revokeObjectURL(previous);
 }
-async function begin(record){
+// Optional study playback. Never mix the guide into a microphone take.
+function pianoGuide(rate,beat){
+ const audio=new Float32Array(Math.ceil(32*beat*rate));
+ function hit(d,time,length){
+  const f=440*2**((midi(d)-69)/12),start=Math.round(time*beat*rate);
+  for(let j=0;j<length*beat*rate&&start+j<audio.length;j++){
+   const t=j/rate,p=2*Math.PI*f*t;
+   audio[start+j]+=.105*Math.min(1,t/.005,(length*beat-t)/.035)*Math.exp(-3*t)*
+    (Math.sin(p)+.38*Math.sin(2.001*p)+.18*Math.sin(3.005*p));
+  }
+ }
+ bars.forEach(({bass,c,held,rh},i)=>{
+  hit(bass,2*i,2);
+  if(held)c.forEach(d=>hit(d,2*i,2));
+  else rh.forEach((d,j)=>hit(d,2*i+j/2,.5));
+ });
+ return audio;
+}
+async function begin(record,guide=false){
  if(run)return;
  ui.player.pause();
  let r;
  try{
  const ctx=new AudioContext(),rate=ctx.sampleRate,beat=60/parseInt(ui.tempo.value.slice(2));
  run=r={ctx,rate,beat,bar:-1};
- for(let id of ['go','demo','tempo','next'])ui[id].disabled=true;
+ for(let id of ['go','demo','guide','tempo','next'])ui[id].disabled=true;
  ui.stop.disabled=false;ui.status.textContent=record?'Проверка микрофона…':'Подготовка…';
  await ctx.resume();if(run!==r)return;
  if(record){
@@ -149,9 +200,12 @@ async function begin(record){
  r.stream=stream;
  }
  const voice=r.voice=vocal(rate,beat),buf=ctx.createBuffer(1,voice.length,rate);
- buf.copyToChannel(voice,0);
+ if(guide){
+  const piano=pianoGuide(rate,beat);
+  buf.copyToChannel(voice.map((v,i)=>.78*v+piano[i]),0);
+ }else buf.copyToChannel(voice,0);
  const src=ctx.createBufferSource();src.buffer=buf;src.connect(ctx.destination);
- const count=ctx.currentTime+20,start=count+beat*4;
+ const count=ctx.currentTime+(guide ? .1 : 20),start=count+beat*4;
  if(record){
  r.mic=new Float32Array(voice.length);
  const node=r.node=ctx.createScriptProcessor(1024,1,1);
@@ -188,6 +242,7 @@ async function begin(record){
  },45);
  }catch(e){if(run!==r)return;finish();ui.status.textContent='Проверьте доступ к звуку и микрофону';console.error(e)}
 }
+if(ui.guide)ui.guide.onclick=()=>begin(false,true);
 ui.go.onclick=()=>begin(true);ui.demo.onclick=()=>begin(false);ui.stop.onclick=()=>finish();
 ui.next.onclick=()=>{ui.player.pause();generate();ui.status.textContent='Новые ноты';ui.result.hidden=true};
 ui.mix.onchange=render;
