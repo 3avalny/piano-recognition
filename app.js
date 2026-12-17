@@ -1,0 +1,177 @@
+'use strict';
+const $=id=>document.getElementById(id);
+const ui=Object.fromEntries([...document.querySelectorAll('[id]')].map(e=>[e.id,e]));
+const tones=[0,2,4,5,7,9,11];
+const midi=d=>60+12*Math.floor(d/7)+tones[(d+70)%7];
+// Diatonic steps from middle C: bass, broken chord, vocal choices
+const chords={
+ C:[-7,[0,2,4],[7,9,11]],F:[-4,[0,3,5],[5,7,10]],G:[-3,[1,4,6],[6,8,11]],
+ a:[-5,[0,2,5],[5,7,9]],d:[-6,[1,3,5],[5,8,10]],E:[-5,[0,2,4],[7,9,11]],
+ V:[-3,[1,3,6],[6,8,10]],K:[-3,[0,2,4],[7,9,11]]};
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+let bars=[],width;
+function generate(){
+ const seq=pick(['CEFG','CaFG','CFdG'])+pick(['CaKV','CEdV'])+pick(['CaFd','CEFd','FaCd'])+'FKVC';
+ let last=9;
+ bars=[...seq].map((key,i)=>{
+ const [bass,c,v]=chords[key], end=i===15;
+ let start=pick(v.filter(x=>Math.abs(x-last)<=4));
+ if(start==null)start=v[1];
+ if(i===14)start=8;
+ if(end)start=7;
+ const b=pick(v.filter(x=>x!==start&&Math.abs(x-start)<=4));
+ const melody=i%4===3?[start]:[start,i===14?6:(b??start)];
+ last=melody.at(-1);
+ return {bass,c,melody,rh:pick([[0,2,1,2],[0,1,2,1]]).map(j=>c[j])};
+ });
+ draw();
+}
+function draw(){
+ width=innerWidth<680?2:4;
+ let out='';
+ for(let row=0;row<16;row+=width){
+ const w=92+width*190;
+ let s='',line=(x,y,X,Y,t=1)=>s+='<path stroke="currentColor" stroke-width="'+t+'" d="M'+x+' '+y+'L'+X+' '+Y+'"/>',
+ label=(x,y,a,size)=>s+='<text x="'+x+'" y="'+y+'" font-family="Georgia,serif" font-size="'+size+'">'+a+'</text>';
+ for(let y of [34,124,209]){
+ for(let j=0;j<5;j++)line(9,y+j*9,w-6,y+j*9);
+ if(y!==209)s+='<path transform="translate(29 '+(y+27)+')" fill="none" stroke="currentColor" stroke-width="2.5" d="M-4 7C-13 -6 11 -14 11 0C11 15 -14 13 -12 -2C-10 -16 14 -23 3 -39C-7 -31 2 -12 5 13Q8 29 -4 23"/><circle cx="25" cy="'+(y+49)+'" r="3"/>';
+ else s+='<path d="M17 240 C38 230 32 203 19 215 C34 214 29 236 17 240" fill="currentColor"/><circle cx="20" cy="219" r="4"/><circle cx="37" cy="213" r="1.7"/><circle cx="37" cy="223" r="1.7"/>';
+ if(!row){label(53,y+17,2,21);label(53,y+35,4,21)}
+ }
+ line(9,34,9,245);line(5,124,5,245,3);
+ label(14,19,row+1,13);
+ for(let j=0;j<width;j++){
+ let i=row+j,x=76+190*j,{bass,c,melody,rh}=bars[i];
+ s+='<rect id="bar'+i+'" x="'+x+'" y="24" width="190" height="235" fill="#daa43c" opacity="0"/>';
+ const note=(a,y,base,half,dir,len=30)=>{
+ for(let l=base-9;l>=y;l-=9)line(a-9,l,a+9,l);
+ for(let l=base+45;l<=y;l+=9)line(a-9,l,a+9,l);
+ s+='<ellipse cx="'+a+'" cy="'+y+'" rx="5.5" ry="3.7" transform="rotate(-20 '+a+' '+y+')" stroke="currentColor" stroke-width="1.6" fill="'+(half?'white':'currentColor')+'"/>';
+ line(a+dir*5,y,a+dir*5,y-dir*len,1.5);
+ };
+ melody.forEach((d,k)=>note(x+22+k*90,79-d*4.5,34,melody.length===1,d>=6?-1:1));
+ note(x+22,191-bass*4.5,209,true,bass>=-6?-1:1);
+ if(i===15)c.forEach(d=>note(x+22,169-d*4.5,124,true,1));
+ else for(let k of [0,2]){
+ let a=x+22+k*45,ys=rh.slice(k,k+2).map(d=>169-d*4.5),beam=Math.min(...ys)-30;
+ ys.forEach((y,m)=>note(a+45*m,y,124,false,1,y-beam));line(a+5,beam,a+50,beam,4);
+ }
+ line(x+190,34,x+190,70);line(x+190,124,x+190,245);
+ }
+ out+='<svg viewBox="0 0 '+w+' 270" aria-label="Такты с '+(row+1)+'">'+s+'</svg>';
+ }
+ ui.paper.innerHTML=out;
+}
+generate();onresize=()=>{if(width!==(innerWidth<680?2:4))draw()};
+function vocal(rate,beat){
+ const data=new Float32Array(Math.ceil(32*beat*rate));
+ bars.forEach(({melody},i)=>melody.forEach((d,k)=>{
+ let start=Math.round((2*i+k)*beat*rate),dur=beat*2/melody.length-.045;
+ let freq=440*2**((midi(d)-69)/12),p=0;
+ const amp=Array.from({length:10},(_,h)=>{
+ const f=(h+1)*freq;
+ return (.7+2*Math.exp(-(((f-800)/200)**2))+1.6*Math.exp(-(((f-1200)/220)**2))+.65*Math.exp(-(((f-2850)/360)**2)))/(h+1);
+ });
+ for(let n=0;n<dur*rate;n++){
+ let t=n/rate;p+=2*Math.PI*freq/rate*(1+.006*Math.sin(33*t)*Math.min(1,t*4));
+ let a=0;for(let h=0;h<10;h++)a+=amp[h]*Math.sin((h+1)*p);
+ data[start+n]=.17*a*Math.min(1,t/.045,(dur-t)/.09)*(1-.2*t/dur);
+ }
+ }));
+ return data;
+}
+let run,take,url;
+function finish(done=false){
+ let r=run;if(!r)return;run=null;
+ clearInterval(r.timer);r.stream?.getTracks().forEach(t=>t.stop());
+ if(r.node){r.node.onaudioprocess=null;r.node.disconnect()}
+ r.ctx.close();$('bar'+r.bar)?.setAttribute('opacity',0);
+ for(let id of ['go','demo','tempo','next'])ui[id].disabled=false;
+ ui.stop.disabled=true;ui.status.textContent=done?'Готово':'Остановлено';
+ if(done&&r.mic){
+ take=r;ui.result.hidden=false;ui.mix.selectedIndex=0;render();
+ let peak=0,active=0;
+ for(let i=0;i<16;i++){
+ let sum=0;
+ for(let j=Math.floor(i*r.mic.length/16);j<Math.floor((i+1)*r.mic.length/16);j++){
+ let a=r.mic[j];peak=Math.max(peak,Math.abs(a));sum+=a*a;
+ }
+ if(Math.sqrt(sum*16/r.mic.length)>.003)active++;
+ }
+ ui.report.textContent='Сигнал микрофона выше −50 дБ в '+active+' из 16 тактов. '+(peak<.01?'Проверьте микрофон.':peak>.99?'Возможна перегрузка.':'')+' Это проверка звука, без оценки нот.';
+ }
+ if(done)scrollTo(0,0);
+}
+function render(){
+ if(!take)return;
+ const {rate,mic,voice}=take,mode=ui.mix.selectedIndex;
+ const bytes=new DataView(new ArrayBuffer(44+mic.length*2));
+ const str=(i,s)=>[...s].forEach((c,k)=>bytes.setUint8(i+k,c.charCodeAt(0)));
+ str(0,'RIFF');str(8,'WAVEfmt ');str(36,'data');
+ for(let [i,v] of [[4,36+mic.length*2],[16,16],[24,rate],[28,2*rate],[40,2*mic.length]])bytes.setUint32(i,v,true);
+ for(let [i,v] of [[20,1],[22,1],[32,2],[34,16]])bytes.setUint16(i,v,true);
+ for(let i=0;i<mic.length;i++){
+ let v=mode===1?mic[i]:mode===2?voice[i]:.7*mic[i]+.48*voice[i];
+ bytes.setInt16(44+i*2,32767*Math.max(-1,Math.min(1,v)),true);
+ }
+ if(url)URL.revokeObjectURL(url);
+ ui.player.src=ui.save.href=url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+}
+async function begin(record){
+ if(run)return;
+ ui.player.pause();
+ let r;
+ try{
+ const ctx=new AudioContext(),rate=ctx.sampleRate,beat=60/parseInt(ui.tempo.value.slice(2));
+ run=r={ctx,rate,bar:-1};
+ for(let id of ['go','demo','tempo','next'])ui[id].disabled=true;
+ ui.stop.disabled=false;ui.status.textContent=record?'Проверка микрофона…':'Подготовка…';
+ await ctx.resume();if(run!==r)return;
+ if(record){
+ const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+ if(run!==r){stream.getTracks().forEach(t=>t.stop());return}
+ r.stream=stream;
+ }
+ const voice=r.voice=vocal(rate,beat),buf=ctx.createBuffer(1,voice.length,rate);
+ buf.copyToChannel(voice,0);
+ const src=ctx.createBufferSource();src.buffer=buf;src.connect(ctx.destination);
+ const count=ctx.currentTime+20,start=count+beat*4;
+ if(record){
+ r.mic=new Float32Array(voice.length);
+ const node=r.node=ctx.createScriptProcessor(1024,1,1);
+ r.input=ctx.createMediaStreamSource(r.stream);r.input.connect(node);node.connect(ctx.destination);
+ node.onaudioprocess=e=>{
+ const pos=Math.round((ctx.currentTime-start-(ctx.outputLatency||0))*rate)-1024;
+ const data=e.inputBuffer.getChannelData(0);
+ if(pos+data.length>0&&pos<voice.length)r.mic.set(data.subarray(Math.max(0,-pos),voice.length-pos),Math.max(0,pos));
+ };
+ }
+ for(let k=0;k<4;k++){
+ const o=ctx.createOscillator(),g=ctx.createGain(),t=count+beat*k;
+ o.frequency.value=k===0?990:660;g.gain.setValueAtTime(.22,t);g.gain.exponentialRampToValueAtTime(.001,t+.07);
+ o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+.08);
+ }
+ src.start(start);
+ const show=i=>{
+ const el=$('bar'+i);el.setAttribute('opacity','.19');
+ const rect=el.getBoundingClientRect(),top=ui.go.parentElement.offsetHeight+12;
+ if(rect.bottom>innerHeight||rect.top<top)scrollBy(0,rect.top-top);
+ };
+ ui.result.hidden=true;show(0);r.bar=0;
+ r.timer=setInterval(()=>{
+ const t=ctx.currentTime;
+ if(t<count)ui.status.textContent='Просмотр · '+Math.ceil(count-t)+' с';
+ else if(t<start)ui.status.textContent='Отсчёт · '+(1+Math.floor((t-count)/beat));
+ else if(t<start+32*beat){
+ const i=Math.floor((t-start)/(2*beat));
+ ui.status.textContent=(record?'● ':'')+'Такт '+(i+1)+' / 16';
+ if(i!==r.bar){$('bar'+r.bar).setAttribute('opacity',0);show(i);r.bar=i}
+ }else if(t>start+32*beat+.35)finish(true);
+ },45);
+ }catch(e){if(run!==r)return;finish();ui.status.textContent='Проверьте доступ к звуку и микрофону';console.error(e)}
+}
+ui.go.onclick=()=>begin(true);ui.demo.onclick=()=>begin(false);ui.stop.onclick=()=>finish();
+ui.next.onclick=()=>{ui.player.pause();generate();ui.status.textContent='Новые ноты';ui.result.hidden=true};
+ui.mix.onchange=render;
+window.onpagehide=()=>finish();
