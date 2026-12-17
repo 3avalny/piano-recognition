@@ -90,33 +90,48 @@ function finish(done=false){
  for(let id of ['go','demo','tempo','next'])ui[id].disabled=false;
  ui.stop.disabled=true;ui.status.textContent=done?'Готово':'Остановлено';
  if(done&&r.mic){
- take=r;ui.result.hidden=false;ui.mix.selectedIndex=0;render();
- let peak=0,active=0;
- for(let i=0;i<16;i++){
- let sum=0;
- for(let j=Math.floor(i*r.mic.length/16);j<Math.floor((i+1)*r.mic.length/16);j++){
- let a=r.mic[j];peak=Math.max(peak,Math.abs(a));sum+=a*a;
+ take=r;ui.result.hidden=false;ui.mix.value='duet';
+ r.analysis=assess(r,bars);
+ render();
+ const a=r.analysis;
+ ui.report.innerHTML='<b>'+a.message+'</b>';
+ if(a.rows){
+  ui.report.innerHTML+='<p>'+a.detail+' '+a.tip+'</p><aside>Пробная оценка · 50% бас, 50% атаки. Педаль, легато, шум и задержка устройства могут исказить результат. Верхние ноты и выразительность не оцениваются.</aside>';
+  if(a.review.length)ui.report.append('Послушать с такта ');
+  for(const item of a.review){
+   const btn=document.createElement('button');
+   btn.textContent=item.i+' · '+(!item.bass?'проверить бас':'атаки '+item.hits+'/'+item.total);
+   btn.onclick=()=>{ui.player.currentTime=Math.max(0,(item.i-1)*2*r.beat-.22);ui.player.play()};
+   ui.report.append(btn);
+  }
  }
- if(Math.sqrt(sum*16/r.mic.length)>.003)active++;
- }
- ui.report.textContent='Сигнал микрофона выше −50 дБ в '+active+' из 16 тактов. '+(peak<.01?'Проверьте микрофон.':peak>.99?'Возможна перегрузка.':'')+' Это проверка звука, без оценки нот.';
  }
  if(done)scrollTo(0,0);
 }
 function render(){
  if(!take)return;
- const {rate,mic,voice}=take,mode=ui.mix.selectedIndex;
+ const {rate,mic,voice}=take,mode=ui.mix.value;
+ ui.player.pause();
+ const gain=(samples,target,limit)=>{
+  let sum=0,peak=0;
+  for(const v of samples){sum+=v*v;peak=Math.max(peak,Math.abs(v))}
+  return Math.min(limit,target/Math.max(.00001,Math.sqrt(sum/samples.length)),.95/Math.max(.00001,peak));
+ };
+ const piano=gain(mic,.16,120),solo=gain(voice,.10,4);
  const bytes=new DataView(new ArrayBuffer(44+mic.length*2));
  const str=(i,s)=>[...s].forEach((c,k)=>bytes.setUint8(i+k,c.charCodeAt(0)));
  str(0,'RIFF');str(8,'WAVEfmt ');str(36,'data');
  for(let [i,v] of [[4,36+mic.length*2],[16,16],[24,rate],[28,2*rate],[40,2*mic.length]])bytes.setUint32(i,v,true);
  for(let [i,v] of [[20,1],[22,1],[32,2],[34,16]])bytes.setUint16(i,v,true);
  for(let i=0;i<mic.length;i++){
- let v=mode===1?mic[i]:mode===2?voice[i]:.7*mic[i]+.48*voice[i];
+ let v=mode==='mic'?mic[i]*piano:mode==='solo'?voice[i]*solo:.75*(mic[i]*piano+voice[i]*solo);
  bytes.setInt16(44+i*2,32767*Math.max(-1,Math.min(1,v)),true);
  }
- if(url)URL.revokeObjectURL(url);
- ui.player.src=ui.save.href=url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+ const previous=url;
+ url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+ ui.save.href=url;ui.save.download=mode+'.wav';
+ ui.player.src=url;ui.player.load();
+ if(previous)URL.revokeObjectURL(previous);
 }
 async function begin(record){
  if(run)return;
@@ -124,12 +139,12 @@ async function begin(record){
  let r;
  try{
  const ctx=new AudioContext(),rate=ctx.sampleRate,beat=60/parseInt(ui.tempo.value.slice(2));
- run=r={ctx,rate,bar:-1};
+ run=r={ctx,rate,beat,bar:-1};
  for(let id of ['go','demo','tempo','next'])ui[id].disabled=true;
  ui.stop.disabled=false;ui.status.textContent=record?'Проверка микрофона…':'Подготовка…';
  await ctx.resume();if(run!==r)return;
  if(record){
- const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+ const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:false,autoGainControl:false}});
  if(run!==r){stream.getTracks().forEach(t=>t.stop());return}
  r.stream=stream;
  }
@@ -141,8 +156,10 @@ async function begin(record){
  r.mic=new Float32Array(voice.length);
  const node=r.node=ctx.createScriptProcessor(1024,1,1);
  r.input=ctx.createMediaStreamSource(r.stream);r.input.connect(node);node.connect(ctx.destination);
+ let cursor;
  node.onaudioprocess=e=>{
- const pos=Math.round((ctx.currentTime-start-(ctx.outputLatency||0))*rate)-1024;
+ const pos=cursor??Math.round((ctx.currentTime-start-(ctx.outputLatency||0))*rate)-1024;
+ cursor=pos+1024;
  const data=e.inputBuffer.getChannelData(0);
  if(pos+data.length>0&&pos<voice.length)r.mic.set(data.subarray(Math.max(0,-pos),voice.length-pos),Math.max(0,pos));
  };
