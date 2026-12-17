@@ -114,13 +114,56 @@ function vocal(rate,beat){
  }));
  return data;
 }
+function inputOptions(id){
+ const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+ if(id)audio.deviceId={exact:id};
+ return {audio};
+}
+async function openMic(r){
+ const id=ui.input.value,devices=navigator.mediaDevices;
+ const stream=await devices.getUserMedia(inputOptions(id));
+ if(run!==r){stream.getTracks().forEach(t=>t.stop());return}
+ r.stream=stream;
+ const track=stream.getAudioTracks()[0];
+ const identify=()=>{
+  const settings=track.getSettings?.()||{};
+  const label=track.label||'Название недоступно';
+  ui.source.textContent='Вход браузера · '+label+(/airpods|bluetooth/i.test(label)?' · Проверьте выбор микрофона в Пункте управления.':'')+(settings.echoCancellation?' · Эхоподавление активно':'');
+ };
+ identify();
+ track.onended=()=>{if(run===r){finish();ui.status.textContent='Микрофон отключён'}};
+ if(devices.enumerateDevices){
+  devices.enumerateDevices().then(list=>{
+   if(run!==r)return;
+   ui.input.replaceChildren(new Option('Системный вход',''));
+   for(const d of list.filter(d=>d.kind==='audioinput'&&d.deviceId)){
+    ui.input.add(new Option(d.label||'Микрофон '+ui.input.length,d.deviceId));
+   }
+   ui.input.value=id;
+  }).catch(()=>{});
+ }
+ r.input=r.ctx.createMediaStreamSource(stream);
+ const meter=r.ctx.createAnalyser();meter.fftSize=2048;r.input.connect(meter);
+ const data=new Float32Array(meter.fftSize);
+ let peak=-90;
+ ui.level.hidden=false;
+ r.watch=setInterval(()=>{
+  meter.getFloatTimeDomainData(data);
+  let v=0;for(const x of data)v=Math.max(v,Math.abs(x));
+  const db=Math.max(-90,Math.round(20*Math.log10(v)));
+  peak=Math.max(peak,db);
+  ui.level.value=db;
+  ui.signal.textContent=(track.muted?'Вход заглушён':db<=-90?'Нет сигнала':db+' дБ')+' · Пик '+peak+' дБ';
+  identify();
+ },80);
+}
 let run,take,url;
 function finish(done=false){
  let r=run;if(!r)return;run=null;
- clearInterval(r.timer);r.stream?.getTracks().forEach(t=>t.stop());
+ clearInterval(r.timer);clearInterval(r.watch);ui.level.hidden=true;r.stream?.getTracks().forEach(t=>t.stop());
  if(r.node){r.node.onaudioprocess=null;r.node.disconnect()}
  r.ctx.close();$('bar'+r.bar)?.setAttribute('opacity',0);
- for(let id of ['go','demo','guide','tempo','next'])ui[id].disabled=false;
+ for(let id of ['go','demo','guide','tempo','next','check','input'])ui[id].disabled=false;
  ui.stop.disabled=true;ui.status.textContent=done?'Готово':'Остановлено';
  if(done&&r.mic){
  take=r;ui.result.hidden=false;ui.mix.value='duet';
@@ -184,20 +227,21 @@ function pianoGuide(rate,beat){
  });
  return audio;
 }
-async function begin(record,guide=false){
+async function begin(record,guide=false,testing=false){
  if(run)return;
  ui.player.pause();
  let r;
  try{
  const ctx=new AudioContext(),rate=ctx.sampleRate,beat=60/parseInt(ui.tempo.value.slice(2));
  run=r={ctx,rate,beat,bar:-1};
- for(let id of ['go','demo','guide','tempo','next'])ui[id].disabled=true;
+ for(let id of ['go','demo','guide','tempo','next','check','input'])ui[id].disabled=true;
  ui.stop.disabled=false;ui.status.textContent=record?'Проверка микрофона…':'Подготовка…';
  await ctx.resume();if(run!==r)return;
  if(record){
- const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:false,autoGainControl:false}});
- if(run!==r){stream.getTracks().forEach(t=>t.stop());return}
- r.stream=stream;
+ await openMic(r);if(run!==r)return;
+ if(r.ctx.state==='suspended')await r.ctx.resume();
+ if(run!==r)return;
+ if(testing){ui.status.textContent='Сыграйте аккорд · затем Стоп';return}
  }
  const voice=r.voice=vocal(rate,beat),buf=ctx.createBuffer(1,voice.length,rate);
  if(guide){
@@ -209,7 +253,7 @@ async function begin(record,guide=false){
  if(record){
  r.mic=new Float32Array(voice.length);
  const node=r.node=ctx.createScriptProcessor(1024,1,1);
- r.input=ctx.createMediaStreamSource(r.stream);r.input.connect(node);node.connect(ctx.destination);
+ r.input.connect(node);node.connect(ctx.destination);
  let cursor;
  node.onaudioprocess=e=>{
  const pos=cursor??Math.round((ctx.currentTime-start-(ctx.outputLatency||0))*rate)-1024;
@@ -240,10 +284,15 @@ async function begin(record,guide=false){
  if(i!==r.bar){$('bar'+r.bar).setAttribute('opacity',0);show(i);r.bar=i}
  }else if(t>start+32*beat+.35)finish(true);
  },45);
- }catch(e){if(run!==r)return;finish();ui.status.textContent='Проверьте доступ к звуку и микрофону';console.error(e)}
+ }catch(e){if(run!==r)return;finish();ui.status.textContent=e.name==='OverconstrainedError'?'Выберите системный вход':'Проверьте доступ к звуку и микрофону';console.error(e)}
 }
 if(ui.guide)ui.guide.onclick=()=>begin(false,true);
+if(ui.check){
+ ui.check.onclick=()=>begin(true,false,true);
+ ui.input.onchange=()=>{ui.signal.textContent='';ui.source.textContent='Нажмите «Проверить микрофон» для нового входа'};
+}
 ui.go.onclick=()=>begin(true);ui.demo.onclick=()=>begin(false);ui.stop.onclick=()=>finish();
 ui.next.onclick=()=>{ui.player.pause();generate();ui.status.textContent='Новые ноты';ui.result.hidden=true};
 ui.mix.onchange=render;
 window.onpagehide=()=>finish();
+
